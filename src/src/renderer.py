@@ -92,4 +92,55 @@ def render_video(package: dict, output_dir: str = "output", source_media: str | 
             f"drawtext=text='SKOR {hook_score}/100'{font_opt}:fontcolor=cyan:fontsize={badge_size}:"
             f"x=(w-text_w)/2:y={int(height*0.89)}"
         ),
+    ]
+
+    cmd = [
+        "ffmpeg",
+        "-y",
+        *inp_args,
+        "-f",
+        "lavfi",
+        "-i",
+        f"sine=frequency=220:beep_factor=2:sample_rate=44100:duration={duration}",
+        "-filter_complex",
+        f"[0:v]{','.join(draw_filters)}[vout];[1:a]volume=0.04,aformat=channel_layouts=stereo[aout]",
+        "-map",
+        "[vout]",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-preset",
+        "ultrafast",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-t",
+        str(duration),
+        out_path,
+    ]
+
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"FFmpeg hatasi:\n{result.stderr}")
+
+    latest_path = os.path.join(output_dir, "latest_short.mp4" if is_short else "latest_long.mp4")
+    shutil.copyfile(out_path, latest_path)
+    return out_path
+
+
+if __name__ == "__main__":
+    sample_pkg = {
+        "id": f"short_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
+        "type": "short",
+        "topic": "1v3 Clutch Denemesi",
+        "hook": "Kimsenin soylemedigi 1v3 Clutch taktigini denedim!",
+        "thumbnail_text": "TUTTU MU",
+        "hook_score": 95,
+    }
+    out = render_video(sample_pkg)
+    print(f"Gercek video uretildi: {out}")
     
