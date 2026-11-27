@@ -1,175 +1,141 @@
-import json
 import os
-import random
+import shutil
+import subprocess
 from datetime import datetime
 
-HOOK_TEMPLATES_SHORT = [
-    "Bu hatayi yaparsan mac daha ilk dakikada biter: {topic}",
-    "Kimsenin soylemedigi {topic} taktigini denedim ve sonuc...",
-    "100 denemede tek bir kez tutan {topic} hareketi!",
-    "Bunu gorunce ayarlarini kesin degistireceksin: {topic}",
-    "Tek bir yanlis hamle her seyi bitirdi: {topic}",
-]
 
-HOOK_TEMPLATES_LONG = [
-    "{topic} — Bastan sona test ettik, ne ise yariyor ne yalan?",
-    "{topic} rehberi: Sifirdan en verimli oynanis nasil kurulur?",
-    "{topic} maratonu: En iyi anlar, hatalar ve kritik kirilma anlari",
-]
-
-DEFAULT_GAME_TOPICS = [
-    "1v3 Clutch Denemesi",
-    "Yeni Yama Sonrasi Meta Testi",
-    "En Iyi Hassasiyet ve Ayarlar",
-    "Komik Buglar ve Sanssiz Anlar",
-    "Rank Kasma Gunlugu",
-]
-
-
-def load_config(config_path: str = "config.json") -> dict:
-    default_cfg = {
-        "channel_theme": "gaming",
-        "language": "tr",
-        "shorts_per_day": 2,
-        "longs_per_week": 2,
-    }
-    if os.path.exists(config_path):
-        with open(config_path, "r", encoding="utf-8") as f:
-            loaded = json.load(f)
-            default_cfg.update(loaded)
-    return default_cfg
-
-
-def score_hook(hook_text: str) -> int:
-    score = 50
-    text_len = len(hook_text.strip())
-    if 35 <= text_len <= 95:
-        score += 20
-    if any(w in hook_text.lower() for w in ["nasil", "hatayi", "taktigini", "test", "sonuc", "ilk", "yama", "rank"]):
-        score += 15
-    if "?" in hook_text or "!" in hook_text or "..." in hook_text:
-        score += 10
-    return min(score, 100)
-
-
-def lint_title_and_thumb(title: str, thumbnail_text: str) -> dict:
-    issues = []
-    t_clean = title.strip()
-    th_clean = thumbnail_text.strip()
-
-    if len(t_clean) > 65:
-        issues.append("Baslik mobilde kirpilabilir (65 karakterden uzun).")
-    if len(th_clean.split()) > 4:
-        issues.append("Kapak yazisi cok uzun (en fazla 3-4 kelime onerilir).")
-
-    t_words = {w.lower().strip(".,!?|:#") for w in t_clean.split() if len(w) > 3}
-    th_words = {w.lower().strip(".,!?|:#") for w in th_clean.split() if len(w) > 3}
-    overlap = t_words & th_words
-    if overlap:
-        issues.append(f"Baslik ve kapak ayni kelimeleri tekrarliyor: {', '.join(sorted(overlap))}")
-
-    if not issues:
-        issues.append("Baslik ve kapak uyumu temiz.")
-
-    return {
-        "title": t_clean,
-        "thumbnail_text": th_clean,
-        "is_clean": len(overlap) == 0 and len(t_clean) <= 65 and len(th_clean.split()) <= 4,
-        "notes": issues,
-    }
-
-
-def build_chapters(topic: str, is_short: bool) -> str:
-    clean_topic = topic.strip()
-    if is_short:
-        return "00:00 Kanca\n00:03 Oynanis\n00:08 Sonuc"
+def _escape_drawtext(text: str) -> str:
     return (
-        f"00:00 Giris ve Hazirlik\n"
-        f"01:15 {clean_topic} — Ilk Denemeler\n"
-        f"04:30 Kritik Anlar ve Hatalar\n"
-        f"07:45 Sonuc ve Degerlendirme"
+        text.replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("'", "")
+        .replace("\n", " ")
+        .strip()
     )
 
 
-def build_package(video_type: str, topic: str, config: dict | None = None, thumbnail_text: str | None = None) -> dict:
-    cfg = config or load_config()
-    is_short = video_type == "short"
-    clean_topic = topic.strip()
-    templates = HOOK_TEMPLATES_SHORT if is_short else HOOK_TEMPLATES_LONG
-    hook = random.choice(templates).format(topic=clean_topic)
-    hook_score = score_hook(hook)
+def _find_font() -> str | None:
+    candidates = [
+        "/system/fonts/Roboto-Bold.ttf",
+        "/system/fonts/Roboto-Regular.ttf",
+        "/system/fonts/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return None
 
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    pkg_id = f"{'short' if is_short else 'long'}_{stamp}"
-    chapters = build_chapters(clean_topic, is_short)
 
-    if is_short:
-        title = f"{clean_topic} | {hook[:42]} #Shorts"[:65]
-        thumb_line = thumbnail_text or "TUTTU MU?!"
-        description = (
-            f"{hook}\n\n"
-            f"Oyun icerigi: {clean_topic}\n"
-            f"Kanca Skoru: {hook_score}/100\n"
-            f"Kapak Metni: {thumb_line}\n\n"
-            "#oyun #gaming #gameplay #shorts"
-        )
-        script = (
-            f"[0-3s KANCA] {hook}\n"
-            f"[3-8s AKSİYON] {clean_topic} sirasinda kritik hamle.\n"
-            f"[8-10s SONUÇ] Net sonuc ve yorum cagrisi."
+def render_video(package: dict, output_dir: str = "output", source_media: str | None = None) -> str:
+    os.makedirs(output_dir, exist_ok=True)
+    is_short = package.get("type") == "short"
+
+    width, height = (1080, 1920) if is_short else (1920, 1080)
+    duration = 12 if is_short else 24
+    pkg_id = package.get("id", f"vid_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
+    out_path = os.path.join(output_dir, f"{pkg_id}.mp4")
+
+    topic = _escape_drawtext(package.get("topic", "Oyun Anlari"))[:48]
+    hook = _escape_drawtext(package.get("hook", "Bu an kacmaz!"))[:85]
+    thumb_txt = _escape_drawtext(package.get("thumbnail_text", "GERCEK MI?"))[:24]
+
+    media_path = (source_media or os.environ.get("SOURCE_MEDIA", "")).strip()
+    has_media = bool(media_path and os.path.exists(media_path))
+
+    if has_media:
+        ext = os.path.splitext(media_path)[1].lower()
+        is_image = ext in {".jpg", ".jpeg", ".png", ".webp"}
+        if is_image:
+            inp_args = ["-loop", "1", "-t", str(duration), "-i", media_path]
+        else:
+            inp_args = ["-stream_loop", "-1", "-i", media_path]
+
+        vf_base = (
+            f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height},eq=contrast=1.12:saturation=1.2,fps=30"
         )
     else:
-        title = f"{clean_topic} — Tam Rehber ve Oynanis"[:65]
-        thumb_line = thumbnail_text or "GERCEK MI?"
-        description = (
-            f"{hook}\n\n"
-            f"Bolumler:\n{chapters}\n\n"
-            "#oyun #gaming #rehber #oynanis"
-        )
-        script = (
-            f"[GIRIS] {hook}\n"
-            f"[GELISME] {clean_topic} adim adim oynanis ve denemeler.\n"
-            f"[KAPANIŞ] En iyi sahne ve yorum cagrisi."
-        )
+        inp_args = [
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=size={width}x{height}:rate=30:duration={duration}",
+        ]
+        vf_base = f"scale={width}:{height},eq=hue=t*25:saturation=1.25:contrast=1.15,fps=30"
 
-    lint = lint_title_and_thumb(title, thumb_line)
+    font_path = _find_font()
+    font_opt = f":fontfile='{font_path}'" if font_path else ""
 
-    return {
-        "id": pkg_id,
-        "type": "short" if is_short else "long",
-        "niche": cfg.get("channel_theme", "gaming"),
-        "topic": clean_topic,
-        "hook": hook,
-        "hook_score": hook_score,
-        "title": title,
-        "thumbnail_text": thumb_line,
-        "title_lint": lint,
-        "chapters": chapters,
-        "description": description,
-        "script": script,
-        "created_at": datetime.now().isoformat(),
-    }
+    title_size = 54 if is_short else 64
+    hook_size = 38 if is_short else 44
+    badge_size = 32 if is_short else 36
 
+    draw_filters = [
+        vf_base,
+        f"drawbox=x=0:y=0:w=iw:h={int(height*0.18)}:color=black@0.55:t=fill",
+        f"drawbox=x=0:y={int(height*0.76)}:w=iw:h={int(height*0.24)}:color=black@0.65:t=fill",
+        (
+            f"drawtext=text='{thumb_txt}'{font_opt}:fontcolor=yellow:fontsize={title_size}:"
+            f"x=(w-text_w)/2:y={int(height*0.06)}:enable='between(t,0,4)'"
+        ),
+        (
+            f"drawtext=text='{topic}'{font_opt}:fontcolor=white:fontsize={title_size}:"
+            f"x=(w-text_w)/2:y={int(height*0.06)}:enable='gt(t,4)'"
+        ),
+        (
+            f"drawtext=text='{hook}'{font_opt}:fontcolor=white:fontsize={hook_size}:"
+            f"x=(w-text_w)/2:y={int(height*0.81)}"
+        ),
+        (
+            f"drawtext=text='SKOR {package.get('hook_score', 90)}/100'{font_opt}:fontcolor=cyan:fontsize={badge_size}:"
+            f"x=(w-text_w)/2:y={int(height*0.89)}"
+        ),
+    ]
 
-def build_weekly_plan(config: dict | None = None) -> list[dict]:
-    cfg = config or load_config()
-    shorts_count = int(cfg.get("shorts_per_day", 2))
-    longs_count = int(cfg.get("longs_per_week", 2))
-    plan = []
+    cmd = [
+        "ffmpeg",
+        "-y",
+        *inp_args,
+        "-f",
+        "lavfi",
+        "-i",
+        f"sine=frequency=220:beep_factor=2:sample_rate=44100:duration={duration}",
+        "-filter_complex",
+        f"[0:v]{','.join(draw_filters)}[vout];[1:a]volume=0.04,aformat=channel_layouts=stereo[aout]",
+        "-map",
+        "[vout]",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-preset",
+        "ultrafast",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-t",
+        str(duration),
+        out_path,
+    ]
 
-    for i in range(shorts_count):
-        topic = DEFAULT_GAME_TOPICS[i % len(DEFAULT_GAME_TOPICS)]
-        plan.append(build_package("short", topic, cfg))
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"FFmpeg hatasi:\n{result.stderr}")
 
-    for j in range(longs_count):
-        topic = DEFAULT_GAME_TOPICS[(shorts_count + j) % len(DEFAULT_GAME_TOPICS)]
-        plan.append(build_package("long", topic, cfg))
-
-    return plan
+    latest_path = os.path.join(output_dir, "latest_short.mp4" if is_short else "latest_long.mp4")
+    shutil.copyfile(out_path, latest_path)
+    return out_path
 
 
 if __name__ == "__main__":
+    from generator import build_package, load_config
+
     cfg = load_config()
-    sample = build_package("short", "1v3 Clutch Denemesi", cfg)
-    print(json.dumps(sample, ensure_ascii=False, indent=2))
+    pkg = build_package("short", "1v3 Clutch Denemesi", cfg, thumbnail_text="TUTTU MU")
+    out = render_video(pkg)
+    print(f"Gercek video uretildi: {out}")
     
