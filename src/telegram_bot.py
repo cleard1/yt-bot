@@ -5,6 +5,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+DEFAULT_TOKEN = "8620671948:AAGNbPzoq5Qps7H-QZ5mbOT8Xa3s-7qsIDg"
+DEFAULT_CHAT_ID = "5909306866"
+
 
 def _api_request(token: str, method: str, payload: dict) -> dict:
     url = f"https://api.telegram.org/bot{token}/{method}"
@@ -17,22 +20,22 @@ def _api_request(token: str, method: str, payload: dict) -> dict:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")
-        print(f"Telegram API uyarısı ({method}): {e.code} -> {body}")
+        print(f"Telegram API hatasi ({method}): {e.code} -> {body}")
         return {"ok": False, "error": body}
 
 
 def send_approval_package(token: str, chat_id: str, package: dict) -> dict:
-    video_type_label = "🎬 Shorts" if package.get("type") == "short" else "🎥 Uzun Video"
+    video_type_label = "Shorts" if package.get("type") == "short" else "Uzun Video"
     text = (
         f"{video_type_label} Onay Bekliyor\n\n"
-        f"📌 Başlık:\n{package.get('title', '')}\n\n"
-        f"📝 Açıklama:\n{package.get('description', '')}"
+        f"Baslik:\n{package.get('title', '')}\n\n"
+        f"Aciklama:\n{package.get('description', '')}"
     )
     keyboard = {
         "inline_keyboard": [
             [
-                {"text": "✅ Yayınla", "callback_data": f"approve:{package['id']}"},
-                {"text": "❌ Reddet", "callback_data": f"reject:{package['id']}"},
+                {"text": "Yayinla", "callback_data": f"approve:{package['id']}"},
+                {"text": "Reddet", "callback_data": f"reject:{package['id']}"},
             ]
         ]
     }
@@ -50,7 +53,7 @@ def send_approval_package(token: str, chat_id: str, package: dict) -> dict:
 def listen_for_decisions(token: str, allowed_chat_id: str, poll_seconds: int = 3):
     offset = None
     decisions_path = "decisions.json"
-    print("Telegram onay dinleyicisi başladı. Butonlara basabilirsin...")
+    print("Telegram onay dinleyicisi basladi. Butonlara basabilirsin...")
     while True:
         params = {"timeout": 20}
         if offset is not None:
@@ -60,7 +63,7 @@ def listen_for_decisions(token: str, allowed_chat_id: str, poll_seconds: int = 3
             with urllib.request.urlopen(url, timeout=30) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except Exception as e:
-            print(f"Bağlantı denenecek: {e}")
+            print(f"Baglanti hatasi, tekrar deneniyor: {e}")
             time.sleep(poll_seconds)
             continue
 
@@ -81,7 +84,7 @@ def listen_for_decisions(token: str, allowed_chat_id: str, poll_seconds: int = 3
 
             action, pkg_id = raw_data.split(":", 1)
             status = "approved" if action == "approve" else "rejected"
-            status_text = "✅ Yayınlama onaylandı!" if status == "approved" else "❌ Reddedildi."
+            status_text = "Yayinlama onaylandi!" if status == "approved" else "Reddedildi."
 
             decisions = {}
             if os.path.exists(decisions_path):
@@ -109,19 +112,17 @@ def listen_for_decisions(token: str, allowed_chat_id: str, poll_seconds: int = 3
                     "text": f"Paket {pkg_id} -> {status_text}",
                 },
             )
-            print(f"Karar alındı: {pkg_id} -> {status}")
+            print(f"Karar alindi: {pkg_id} -> {status}")
 
 
 if __name__ == "__main__":
     from generator import build_package, load_config
 
-    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "5909306866").strip()
-    if not bot_token:
-        raise SystemExit("TELEGRAM_BOT_TOKEN ortam değişkeni tanımlı değil.")
+    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", DEFAULT_TOKEN).strip() or DEFAULT_TOKEN
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", DEFAULT_CHAT_ID).strip() or DEFAULT_CHAT_ID
 
     cfg = load_config()
-    pkg = build_package("short", "Test Video Başlığı", cfg)
+    pkg = build_package("short", "Test Video Basligi", cfg)
     send_approval_package(bot_token, chat_id, pkg)
     listen_for_decisions(bot_token, chat_id)
     
