@@ -1,6 +1,7 @@
 import json
 import os
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -11,8 +12,13 @@ def _api_request(token: str, method: str, payload: dict) -> dict:
         {k: json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v) for k, v in payload.items()}
     ).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST")
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        print(f"Telegram API uyarısı ({method}): {e.code} -> {body}")
+        return {"ok": False, "error": body}
 
 
 def send_approval_package(token: str, chat_id: str, package: dict) -> dict:
@@ -42,10 +48,6 @@ def send_approval_package(token: str, chat_id: str, package: dict) -> dict:
 
 
 def listen_for_decisions(token: str, allowed_chat_id: str, poll_seconds: int = 3):
-    """
-    Butona bastığında kararı ekrana/dosyaya yazar.
-    Çalışırken Telegram'dan Yayınla veya Reddet butonuna basabilirsin.
-    """
     offset = None
     decisions_path = "decisions.json"
     print("Telegram onay dinleyicisi başladı. Butonlara basabilirsin...")
@@ -54,8 +56,13 @@ def listen_for_decisions(token: str, allowed_chat_id: str, poll_seconds: int = 3
         if offset is not None:
             params["offset"] = offset
         url = f"https://api.telegram.org/bot{token}/getUpdates?{urllib.parse.urlencode(params)}"
-        with urllib.request.urlopen(url, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(url, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            print(f"Bağlantı denenecek: {e}")
+            time.sleep(poll_seconds)
+            continue
 
         for item in data.get("result", []):
             offset = item["update_id"] + 1
@@ -99,7 +106,7 @@ def listen_for_decisions(token: str, allowed_chat_id: str, poll_seconds: int = 3
                 "sendMessage",
                 {
                     "chat_id": allowed_chat_id,
-                    "text": f"Paket `{pkg_id}` -> {status_text}",
+                    "text": f"Paket {pkg_id} -> {status_text}",
                 },
             )
             print(f"Karar alındı: {pkg_id} -> {status}")
@@ -117,4 +124,4 @@ if __name__ == "__main__":
     pkg = build_package("short", "Test Video Başlığı", cfg)
     send_approval_package(bot_token, chat_id, pkg)
     listen_for_decisions(bot_token, chat_id)
-          
+    
