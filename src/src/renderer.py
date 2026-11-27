@@ -39,6 +39,7 @@ def render_video(package: dict, output_dir: str = "output", source_media: str | 
     topic = _escape_drawtext(package.get("topic", "Oyun Anlari"))[:48]
     hook = _escape_drawtext(package.get("hook", "Bu an kacmaz!"))[:85]
     thumb_txt = _escape_drawtext(package.get("thumbnail_text", "GERCEK MI?"))[:24]
+    hook_score = package.get("hook_score", 92)
 
     media_path = (source_media or os.environ.get("SOURCE_MEDIA", "")).strip()
     has_media = bool(media_path and os.path.exists(media_path))
@@ -62,7 +63,7 @@ def render_video(package: dict, output_dir: str = "output", source_media: str | 
             "-i",
             f"testsrc2=size={width}x{height}:rate=30:duration={duration}",
         ]
-        vf_base = f"scale={width}:{height},eq=hue=t*25:saturation=1.25:contrast=1.15,fps=30"
+        vf_base = f"scale={width}:{height},eq=saturation=1.25:contrast=1.15,hue=h=t*25,fps=30"
 
     font_path = _find_font()
     font_opt = f":fontfile='{font_path}'" if font_path else ""
@@ -88,54 +89,7 @@ def render_video(package: dict, output_dir: str = "output", source_media: str | 
             f"x=(w-text_w)/2:y={int(height*0.81)}"
         ),
         (
-            f"drawtext=text='SKOR {package.get('hook_score', 90)}/100'{font_opt}:fontcolor=cyan:fontsize={badge_size}:"
+            f"drawtext=text='SKOR {hook_score}/100'{font_opt}:fontcolor=cyan:fontsize={badge_size}:"
             f"x=(w-text_w)/2:y={int(height*0.89)}"
         ),
-    ]
-
-    cmd = [
-        "ffmpeg",
-        "-y",
-        *inp_args,
-        "-f",
-        "lavfi",
-        "-i",
-        f"sine=frequency=220:beep_factor=2:sample_rate=44100:duration={duration}",
-        "-filter_complex",
-        f"[0:v]{','.join(draw_filters)}[vout];[1:a]volume=0.04,aformat=channel_layouts=stereo[aout]",
-        "-map",
-        "[vout]",
-        "-map",
-        "[aout]",
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-preset",
-        "ultrafast",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        "-t",
-        str(duration),
-        out_path,
-    ]
-
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise RuntimeError(f"FFmpeg hatasi:\n{result.stderr}")
-
-    latest_path = os.path.join(output_dir, "latest_short.mp4" if is_short else "latest_long.mp4")
-    shutil.copyfile(out_path, latest_path)
-    return out_path
-
-
-if __name__ == "__main__":
-    from generator import build_package, load_config
-
-    cfg = load_config()
-    pkg = build_package("short", "1v3 Clutch Denemesi", cfg, thumbnail_text="TUTTU MU")
-    out = render_video(pkg)
-    print(f"Gercek video uretildi: {out}")
     
